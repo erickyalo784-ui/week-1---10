@@ -1,0 +1,292 @@
+// RestaurantAppProject.java
+// Week 1 – Activity 5: Restaurant Order System
+// Combines: Event, EventSource, EventListener, EventQueue, EventLoop,
+//           MenuItem, Order, RestaurantSystem, handlers, and Main
+// Run:  javac RestaurantAppProject.java  &&  java RestaurantAppProject
+
+import java.util.ArrayList;
+import java.util.LinkedList;
+import java.util.List;
+
+public class RestaurantAppProject {
+
+    // ============================================================
+    // PILLAR 1: EVENT
+    // ============================================================
+    static class Event {
+        private final String type;
+        private final Object payload;
+        private final EventSource source;
+
+        Event(String type, Object payload, EventSource source) {
+            this.type = type; this.payload = payload; this.source = source;
+        }
+        String getType()        { return type; }
+        Object getPayload()     { return payload; }
+        EventSource getSource() { return source; }
+
+        @Override public String toString() {
+            return "Event[" + type + " from " + source.getName() + "]";
+        }
+    }
+
+    // ============================================================
+    // PILLAR 2: EVENT SOURCE
+    // ============================================================
+    static abstract class EventSource {
+        private final String name;
+        private final EventQueue queue;
+
+        EventSource(String name, EventQueue queue) {
+            this.name = name; this.queue = queue;
+        }
+        String getName() { return name; }
+
+        protected void fireEvent(String type, Object payload) {
+            Event e = new Event(type, payload, this);
+            queue.enqueue(e);
+            System.out.println("  [SOURCE] " + name + " fired -> " + e);
+        }
+    }
+
+    // ============================================================
+    // PILLAR 3: LISTENER INTERFACE  (PILLAR 4 = handle())
+    // ============================================================
+    interface EventListener {
+        boolean supports(String eventType);
+        void handle(Event event);       // <-- EVENT HANDLER
+        String getName();
+    }
+
+    // ============================================================
+    // EVENT QUEUE (FIFO)
+    // ============================================================
+    static class EventQueue {
+        private final LinkedList<Event> queue = new LinkedList<>();
+
+        synchronized void enqueue(Event e) {
+            queue.addLast(e);
+            System.out.println("  [QUEUE] enqueued " + e + " (size=" + queue.size() + ")");
+        }
+        synchronized Event dequeue() {
+            return queue.isEmpty() ? null : queue.removeFirst();
+        }
+        synchronized boolean isEmpty() { return queue.isEmpty(); }
+        synchronized int size()        { return queue.size(); }
+    }
+
+    // ============================================================
+    // EVENT LOOP (the "EDT")
+    // ============================================================
+    static class EventLoop implements Runnable {
+        private final EventQueue queue;
+        private final List<EventListener> listeners = new ArrayList<>();
+        private volatile boolean running = true;
+
+        EventLoop(EventQueue queue) { this.queue = queue; }
+
+        void registerListener(EventListener l) {
+            listeners.add(l);
+            System.out.println("  [LOOP] registered listener: " + l.getName());
+        }
+
+        @Override public void run() {
+            System.out.println("[LOOP] event loop started");
+            while (running) {
+                Event e = queue.dequeue();
+                if (e == null) {
+                    try { Thread.sleep(50); } catch (InterruptedException ignored) {}
+                    continue;
+                }
+                dispatch(e);
+            }
+            System.out.println("[LOOP] event loop stopped");
+        }
+
+        private void dispatch(Event e) {
+            System.out.println("  [LOOP] dispatching " + e);
+            for (EventListener l : listeners) {
+                if (l.supports(e.getType())) {
+                    l.handle(e);          // handler executes here
+                }
+            }
+        }
+
+        void stop() { running = false; }
+    }
+
+    // ============================================================
+    // DOMAIN: MENU ITEM + ORDER
+    // ============================================================
+    static class MenuItem {
+        private final String name;
+        private final double price;
+        MenuItem(String name, double price) { this.name = name; this.price = price; }
+        String getName()  { return name; }
+        double getPrice() { return price; }
+        @Override public String toString() { return name + " ($" + price + ")"; }
+    }
+
+    static class Order {
+        enum Status { DRAFT, PLACED, PREPARING, READY, DELIVERED, DELAYED }
+
+        private static int counter = 1;
+        private final int id;
+        private final int tableNumber;
+        private final List<MenuItem> items = new ArrayList<>();
+        private Status status = Status.DRAFT;
+        private long placedAt;
+
+        Order(int tableNumber) { this.id = counter++; this.tableNumber = tableNumber; }
+
+        int getId()                      { return id; }
+        int getTableNumber()             { return tableNumber; }
+        List<MenuItem> getItems()        { return items; }
+        Status getStatus()               { return status; }
+        void setStatus(Status s)         { status = s; }
+        long getPlacedAt()               { return placedAt; }
+        void setPlacedAt(long t)         { placedAt = t; }
+        void addItem(MenuItem m)         { items.add(m); }
+        double getTotal() {
+            return items.stream().mapToDouble(MenuItem::getPrice).sum();
+        }
+        @Override public String toString() {
+            return "Order#" + id + " (Table " + tableNumber + ", " + status + ", $" + getTotal() + ")";
+        }
+    }
+
+    // ============================================================
+    // EVENT SOURCES (concrete)
+    // ============================================================
+    static class RestaurantSystem {
+        final EventSource tableTablet;
+        final EventSource kitchenScreen;
+        final EventSource waiterDevice;
+        final EventSource paymentTerminal;
+        final EventSource orderTimer;
+
+        RestaurantSystem(EventQueue q) {
+            tableTablet     = new EventSource("TableTablet",     q) {};
+            kitchenScreen   = new EventSource("KitchenScreen",   q) {};
+            waiterDevice    = new EventSource("WaiterDevice",    q) {};
+            paymentTerminal = new EventSource("PaymentTerminal", q) {};
+            orderTimer      = new EventSource("OrderTimer",      q) {};
+        }
+
+        void placeOrder(Order o)      { tableTablet.fireEvent("PLACE_ORDER", o); }
+        void markReady(Order o)       { kitchenScreen.fireEvent("MARK_READY", o); }
+        void deliverOrder(Order o)    { waiterDevice.fireEvent("DELIVER", o); }
+        void timerExpired(Order o)    { orderTimer.fireEvent("TIMER_EXPIRED", o); }
+        void callWaiter(int table)    { tableTablet.fireEvent("CALL_WAITER", table); }
+        void pay(Order o)             { paymentTerminal.fireEvent("PAYMENT", o); }
+    }
+
+    // ============================================================
+    // HANDLERS (EventListeners)
+    // ============================================================
+    static class OrderManagementHandler implements EventListener {
+        private final RestaurantSystem sys;
+        OrderManagementHandler(RestaurantSystem sys) { this.sys = sys; }
+
+        @Override public String getName() { return "OrderManagement"; }
+        @Override public boolean supports(String t) {
+            return t.equals("PLACE_ORDER") || t.equals("PAYMENT");
+        }
+        @Override public void handle(Event e) {
+            if (e.getType().equals("PLACE_ORDER")) {
+                Order o = (Order) e.getPayload();
+                o.setStatus(Order.Status.PLACED);
+                o.setPlacedAt(System.currentTimeMillis());
+                System.out.println("    [HANDLER] OrderManagement: validated " + o
+                        + " -> sending to kitchen + starting timer");
+                sys.markReady(o);
+                sys.timerExpired(o);
+            } else {
+                Order o = (Order) e.getPayload();
+                System.out.println("    [HANDLER] OrderManagement: payment received for " + o);
+                o.setStatus(Order.Status.DELIVERED);
+            }
+        }
+    }
+
+    static class KitchenDisplayHandler implements EventListener {
+        @Override public String getName() { return "KitchenDisplay"; }
+        @Override public boolean supports(String t) { return t.equals("MARK_READY"); }
+        @Override public void handle(Event e) {
+            Order o = (Order) e.getPayload();
+            o.setStatus(Order.Status.READY);
+            System.out.println("    [HANDLER] KitchenDisplay: ticket shown for " + o
+                    + " -> chef marks READY -> notifying waiter");
+        }
+    }
+
+    static class WaiterNotificationHandler implements EventListener {
+        @Override public String getName() { return "WaiterNotification"; }
+        @Override public boolean supports(String t) {
+            return t.equals("DELIVER") || t.equals("CALL_WAITER");
+        }
+        @Override public void handle(Event e) {
+            if (e.getType().equals("DELIVER")) {
+                System.out.println("    [HANDLER] WaiterNotification: delivering " + e.getPayload());
+            } else {
+                System.out.println("    [HANDLER] WaiterNotification: table "
+                        + e.getPayload() + " called a waiter!");
+            }
+        }
+    }
+
+    static class TimerHandler implements EventListener {
+        @Override public String getName() { return "TimerService"; }
+        @Override public boolean supports(String t) { return t.equals("TIMER_EXPIRED"); }
+        @Override public void handle(Event e) {
+            Order o = (Order) e.getPayload();
+            o.setStatus(Order.Status.DELAYED);
+            System.out.println("    [HANDLER] TimerService: " + o + " DELAYED -> manager notified");
+        }
+    }
+
+    // ============================================================
+    // MAIN
+    // ============================================================
+    public static void main(String[] args) throws InterruptedException {
+        EventQueue queue = new EventQueue();
+        EventLoop loop   = new EventLoop(queue);
+        RestaurantSystem sys = new RestaurantSystem(queue);
+
+        loop.registerListener(new OrderManagementHandler(sys));
+        loop.registerListener(new KitchenDisplayHandler());
+        loop.registerListener(new WaiterNotificationHandler());
+        loop.registerListener(new TimerHandler());
+
+        Thread edt = new Thread(loop, "EDT");
+        edt.start();
+
+        Order order = new Order(5);
+        order.addItem(new MenuItem("Chips", 100.00));
+        order.addItem(new MenuItem("Chips Masala",  140.00));
+        order.addItem(new MenuItem("Smocha",  60.00));
+        order.addItem(new MenuItem("Mayai",  30.00));
+        order.addItem(new MenuItem("Chapo",  20.00));
+        order.addItem(new MenuItem("Soda",  80.00));
+        order.addItem(new MenuItem("Fish",  150.00));
+        order.addItem(new MenuItem("Ugali",  50.00));
+        order.addItem(new MenuItem("Pilau",  200.00));
+
+        System.out.println("\n=== Customer places order ===");
+        sys.placeOrder(order);
+        Thread.sleep(200);
+
+        System.out.println("\n=== Customer calls waiter ===");
+        sys.callWaiter(5);
+        Thread.sleep(200);
+
+        System.out.println("\n=== Waiter delivers + customer pays ===");
+        sys.deliverOrder(order);
+        sys.pay(order);
+
+        Thread.sleep(300);
+        loop.stop();
+        edt.join();
+        System.out.println("\n=== Event loop stopped. Demo complete. ===");
+    }
+}
